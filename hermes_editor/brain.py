@@ -47,6 +47,14 @@ Editing judgement:
   a short too: its window, 3-15s, landing on the peak rather than the run-up.
 - Add an end card only when the brief or change asks for one (end card, logo, outro, sign-off);
   otherwise end_card is null. Never invent a title or tagline.
+- On-screen text overlays: when the brief asks for text on screen (a title, a callout, "put X when
+  she catches"), or when a clip has no speech and the house style asks for overlays, add an overlay
+  anchored to the source moment: {"clip": id, "at": source seconds, "seconds": 1.5-4, "text": str}.
+  Short and punchy (max ~6 words). Use the brief's exact words when it gives them. Overlays must sit
+  inside a kept cut or short. Never more than one overlay on screen at once.
+- Music: when MUSIC TRACKS are listed and the brief or house style wants music, set "music" to the
+  exact file name of the track that fits the requested mood (its name usually says the mood);
+  otherwise "". Never invent a file name.
 - Only use clip ids that appear in the inventory. Never invent footage.
 - If part of the brief cannot be done with this footage, say which part in notes; do not pretend.
 
@@ -57,17 +65,33 @@ Return ONLY one JSON object, no prose, with this shape:
   "cuts": [{"clip": id, "in": s, "out": s, "pace": "tight"|"normal"|"relaxed", "reason": str}],
   "shorts": [{"clip": id, "in": s, "out": s, "reason": str}],
   "end_card": {"title": str, "subtitle": str, "seconds": number} | null,
+  "overlays": [{"clip": id, "at": s, "seconds": s, "text": str}],
+  "music": str,
   "captions": true, "loudness_lufs": -14, "notes": str
 }"""
 
 
+# Set by the CLI from the brand profile (brand.py): house rules and the music the editor may use.
+HOUSE = ""
+TRACKS: list[str] = []
+
+
+def context() -> str:
+    out = ""
+    if HOUSE:
+        out += (f"\n\nHOUSE STYLE (the client's standing rules; follow them unless the brief or change "
+                f"explicitly says otherwise):\n{HOUSE}")
+    out += "\n\nMUSIC TRACKS: " + (", ".join(TRACKS) if TRACKS else "(none available: music must be \"\")")
+    return out
+
+
 def plan_prompt(brief: str, inv: dict, n_shorts: int) -> str:
-    return (f"{GUIDE}\n\nBRIEF: {brief or '(none: use sensible defaults, full story, best takes)'}\n"
+    return (f"{GUIDE}{context()}\n\nBRIEF: {brief or '(none: use sensible defaults, full story, best takes)'}\n"
             f"SHORTS WANTED: {n_shorts}\n\nINVENTORY:\n{json.dumps(brain_view(inv), indent=1)}")
 
 
 def change_prompt(prev: E.EDL, change: str, inv: dict) -> str:
-    return (f"{GUIDE}\n\nThis is a CHANGE REQUEST on an existing edit. Clip numbers and 'first/second'"
+    return (f"{GUIDE}{context()}\n\nThis is a CHANGE REQUEST on an existing edit. Clip numbers and 'first/second'"
             f" refer to the order in the CURRENT EDL. Change only what is asked; keep everything else.\n"
             f"CHANGE: {change}\n\nCURRENT EDL:\n{json.dumps(prev.to_dict(), indent=1)}\n\n"
             f"INVENTORY:\n{json.dumps(brain_view(inv), indent=1)}")
@@ -138,7 +162,10 @@ def pick_client(kind: str = "auto"):
 # ---- the step -------------------------------------------------------------------------
 
 def _tidy(e: E.EDL, inv: dict) -> E.EDL:
-    """Model output gets the same guarantees as rules output: no mid-word cuts."""
+    """Model output gets the same guarantees as rules output: no mid-word cuts, and only real music."""
+    if e.music and e.music not in TRACKS:
+        e.history.append(f"music {e.music!r} is not in the music folder; left out")
+        e.music = ""
     words = {c["id"]: c["words"] for c in inv["clips"]}
     for c in e.cuts:
         c.in_s, c.out_s = snap(c.in_s, words[c.clip], "in"), snap(c.out_s, words[c.clip], "out")

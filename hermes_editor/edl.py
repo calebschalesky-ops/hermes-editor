@@ -47,6 +47,15 @@ class EndCard:
 
 
 @dataclass
+class Overlay:
+    """On-screen text (a title, a callout) anchored to a moment in the source footage."""
+    clip: str
+    at: float           # source seconds in `clip` where the text appears
+    seconds: float      # how long it stays up
+    text: str
+
+
+@dataclass
 class EDL:
     brief: str
     target_seconds: float | None
@@ -55,6 +64,8 @@ class EDL:
     cuts: list[Cut]
     shorts: list[Short] = field(default_factory=list)
     end_card: EndCard | None = None
+    overlays: list[Overlay] = field(default_factory=list)
+    music: str = ""         # track file name from the brand's music folder ("" = no music)
     captions: bool = True
     loudness_lufs: float = -14.0
     notes: str = ""
@@ -148,6 +159,19 @@ def from_dict(d: dict, clips: dict[str, float] | None = None) -> EDL:
         end_card = EndCard(str(ec["title"]), str(ec.get("subtitle", "")), _num(ec.get("seconds", 2.5), "end_card seconds"),
                            str(ec.get("logo") or ""))
 
+    overlays = []
+    for item in d.get("overlays", []) or []:
+        if not isinstance(item, dict) or not str(item.get("text", "")).strip():
+            raise EDLError("each overlay needs 'clip', 'at', 'seconds' and 'text'")
+        clip = item.get("clip")
+        if clips is not None and clip not in clips:
+            raise EDLError(f"overlay refers to unknown clip {clip!r}")
+        at = _num(item.get("at"), f"overlay {clip} at")
+        secs = _num(item.get("seconds", 2.0), f"overlay {clip} seconds")
+        if at < 0 or secs <= 0 or (clips is not None and at > clips[clip]):
+            raise EDLError(f"overlay {clip}: at {at} / seconds {secs} is outside the clip")
+        overlays.append(Overlay(str(clip), at, min(secs, 8.0), str(item["text"]).strip()[:80]))
+
     target = d.get("target_seconds")
     target = None if target in (None, "") else _num(target, "target_seconds")
     opening = d.get("opening") or cuts[0].clip
@@ -162,6 +186,8 @@ def from_dict(d: dict, clips: dict[str, float] | None = None) -> EDL:
         cuts=cuts,
         shorts=shorts,
         end_card=end_card,
+        overlays=overlays,
+        music=str(d.get("music") or ""),
         captions=bool(d.get("captions", True)),
         loudness_lufs=_num(d.get("loudness_lufs", -14.0), "loudness_lufs"),
         notes=str(d.get("notes", "")),

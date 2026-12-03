@@ -183,6 +183,8 @@ class Job:
             a += ["--logo", self.logo]
         if self.names:
             a += ["--names", self.names]
+        if os.environ.get("HERMES_BRAND"):
+            a += ["--brand", os.environ["HERMES_BRAND"]]
         return a + (["--change", change] if change else ["--brief", self.brief])
 
 
@@ -542,7 +544,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--jobs", type=Path, default=Path("hermes-jobs"), help="where job folders are kept")
     ap.add_argument("--brain", choices=["auto", "api", "cli", "rules"], default=os.environ.get("HERMES_BRAIN", "auto"),
                     help="who plans the edit by default (the page can override it per job)")
+    ap.add_argument("--brand", type=Path, help="brand.json applied to every job (see brand.py)")
     a = ap.parse_args(argv)
+    if a.brand:
+        os.environ["HERMES_BRAND"] = str(a.brand.resolve())
     app = App(a.jobs, a.brain)
     try:
         srv = make_server(app, a.port)

@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 import time
 from pathlib import Path
 
 from . import analyze, brain, render
+from . import brand as B
 from . import edl as E
 
 
@@ -35,6 +37,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--shorts", type=int, default=2, help="how many vertical shorts (0-3)")
     ap.add_argument("--names", default="", help="proper nouns to bias the transcriber, e.g. 'Schalesky'")
     ap.add_argument("--logo", help="image file in the clips folder to put on the end card")
+    ap.add_argument("--brand", type=Path, default=os.environ.get("HERMES_BRAND") or None,
+                    help="brand.json: fonts, colours, logo, music and house style (see brand.py)")
     ap.add_argument("--plan-only", action="store_true", help="write the EDL, render nothing")
     a = ap.parse_args(argv)
 
@@ -42,6 +46,11 @@ def main(argv: list[str] | None = None) -> int:
     log = lambda s: print(s, flush=True)
     a.out.mkdir(parents=True, exist_ok=True)
     folder = a.clips.resolve()
+    brand = B.load(a.brand) if a.brand else B.Brand()
+    if a.brand:
+        brain.HOUSE, brain.TRACKS = brand.house_style, brand.tracks()
+        a.names = ", ".join(x for x in (a.names, brand.names) if x)
+        log(f"    brand: {brand.name or a.brand} ({len(brand.tracks())} music tracks)")
 
     log("1/4 looking at the footage")
     inv = analyze.build_inventory(folder, a.out / "cache", a.names, log)
@@ -75,6 +84,12 @@ def main(argv: list[str] | None = None) -> int:
             ap.error(f"--logo {a.logo} is not a file in {folder}")
         edit.end_card = edit.end_card or E.EndCard("")
         edit.end_card.logo = a.logo
+    elif edit.end_card and not edit.end_card.logo and brand.logo and brand.logo.is_file():
+        edit.end_card.logo = str(brand.logo)
+    for k, v in (("subtitle", brand.end_card.get("subtitle")), ("seconds", brand.end_card.get("seconds"))):
+        if edit.end_card and v and not getattr(edit.end_card, k):
+            setattr(edit.end_card, k, v)
+    track = brand.track_path(edit.music)
 
     vdir = a.out / f"v{(done[-1] if done else 0) + 1}"
     vdir.mkdir()
@@ -94,7 +109,8 @@ def main(argv: list[str] | None = None) -> int:
     pieces = render.plan_pieces(edit.cuts, inv)
     report["outputs"].append(render.render(pieces, inv, vdir / "video.mp4", vdir / "work", canvas, False,
                                            edit.end_card, edit.loudness_lufs, edit.captions, words_of, log,
-                                           names=a.names))
+                                           names=a.names, brand=brand, music=track,
+                                           overlays=render.place_overlays(edit.overlays, pieces)))
 
     log("4/4 cutting the shorts")
     prev_dir = a.out / f"v{done[-1]}" if prev else None
@@ -109,9 +125,11 @@ def main(argv: list[str] | None = None) -> int:
                                       "duration": round(render.duration(out), 2), **render.measure(out)})
             continue
         cut = E.Cut(s.clip, s.in_s, s.out_s, "tight")
-        report["outputs"].append(render.render(render.plan_pieces([cut], inv), inv, out, vdir / "work",
+        sp = render.plan_pieces([cut], inv)
+        report["outputs"].append(render.render(sp, inv, out, vdir / "work",
                                                (1080, 1920), True, None, edit.loudness_lufs, True, words_of, log,
-                                               names=a.names))
+                                               names=a.names, brand=brand, music=track,
+                                               overlays=render.place_overlays(edit.overlays, sp)))
 
     report["seconds"] = {"plan": round(t_plan, 1), "total": round(time.time() - t0, 1)}
     (vdir / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

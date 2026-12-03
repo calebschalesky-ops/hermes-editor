@@ -19,6 +19,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import brand as B
 from . import edl as E
 
 FPS = 30
@@ -126,7 +127,8 @@ def fit_chain(i: int, canvas: tuple[int, int], fill: bool, same: bool) -> str:
 
 def build_graph(pieces: list[Piece], by_id: dict, ref: dict, canvas: tuple[int, int], fill: bool,
                 end_png: str | None, end_s: float, video: bool = True,
-                loud: str = "", gain_db: float = 0.0) -> tuple[list[str], str]:
+                loud: str = "", gain_db: float = 0.0, music: str | None = None,
+                music_db: float = -16.0, speech: bool = True) -> tuple[list[str], str]:
     """Return (ffmpeg input args, filter_complex). Outputs are [vout] and [aout].
     Pieces from clips with no audio track get a silent input of the same length."""
     W, H = canvas
@@ -161,17 +163,38 @@ def build_graph(pieces: list[Piece], by_id: dict, ref: dict, canvas: tuple[int, 
             chains.append(f"[{n_in}:v]scale={W}:{H},setsar=1,fps={FPS},format=yuv420p,"
                           f"fade=t=in:st=0:d=0.4,setpts=PTS-STARTPTS[v{n}]")
         labels.append(n)
+    vox = "vox" if music else "acat"
     if video:
         ins = "".join(f"[v{i}][a{i}]" for i in labels)
-        chains.append(f"{ins}concat=n={len(labels)}:v=1:a=1[vout][acat]")
+        chains.append(f"{ins}concat=n={len(labels)}:v=1:a=1[vout][{vox}]")
     else:
         ins = "".join(f"[a{i}]" for i in labels)
-        chains.append(f"{ins}concat=n={len(labels)}:v=0:a=1[acat]")
+        chains.append(f"{ins}concat=n={len(labels)}:v=0:a=1[{vox}]")
+    if music:
+        chains += music_chains(args, music, sum(p.b - p.a for p in pieces) + end_s, music_db, speech)
     # Gain to the target first, then a -2 dBFS limiter: that holds the crest factor low enough
     # for loudnorm to stay in linear mode (one constant gain) instead of riding the level.
     chains.append("[acat]acompressor=threshold=-24dB:ratio=3:attack=10:release=150:makeup=1,"
                   f"volume={gain_db:.2f}dB,alimiter=limit=0.794:level=0{',' + loud if loud else ''}[aout]")
     return args, ";".join(chains)
+
+
+def music_chains(args: list[str], track: str, total: float, music_db: float, speech: bool) -> list[str]:
+    """Lay a music bed under [vox] and output [acat]. With speech, the music sits at music_db and
+    ducks further whenever someone talks (sidechain); with no speech, the music carries the clip and
+    the ambient sound sits under it. The track loops if it is shorter than the edit and fades out."""
+    idx = args.count("-i")
+    args += ["-stream_loop", "-1", "-t", f"{total:.3f}", "-i", track]
+    fade = min(1.5, total / 4)
+    mus = (f"[{idx}:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:{total:.3f},asetpts=PTS-STARTPTS,"
+           f"afade=t=in:d=0.25,afade=t=out:st={total - fade:.3f}:d={fade:.3f}")
+    if speech:
+        return [f"[vox]asplit=2[vx][sc]",
+                f"{mus},volume={music_db:.1f}dB[mus]",
+                "[mus][sc]sidechaincompress=threshold=0.03:ratio=6:attack=15:release=350[duck]",
+                "[vx][duck]amix=inputs=2:normalize=0:duration=first[acat]"]
+    return ["[vox]volume=-9dB[vx]", f"{mus}[mus]",
+            "[vx][mus]amix=inputs=2:normalize=0:duration=first[acat]"]
 
 
 def loudnorm_pass2(m: dict, target: float) -> str:
@@ -259,6 +282,7 @@ def make_cues(words: list[dict], joins: list[float], max_chars: int, max_lines: 
             c["words"].insert(0, prev["words"].pop())
             prev["e"], c["s"] = prev["words"][-1]["e"], c["words"][0]["s"]
     for i, c in enumerate(cues):  # stretch short cues into the gap after them, never past a join
+        c["ws"] = [(w["s"], w["e"]) for w in c["words"]]
         c["words"] = [w["w"] for w in c["words"]]
         limit = cues[i + 1]["s"] if i + 1 < len(cues) else c["e"] + min_d
         nxt = [j for j in joins if j > c["e"]]
@@ -295,43 +319,118 @@ def srt(cues: list[dict]) -> str:
     return "".join(f"{i}\n{_ts(c['s'])} --> {_ts(c['e'])}\n{c['text']}\n\n" for i, c in enumerate(cues, 1))
 
 
-def ass(cues: list[dict], W: int, H: int) -> str:
+def _inline(hex_: str) -> str:
+    r, g, b = B.rgb(hex_)
+    return f"&H{b:02X}{g:02X}{r:02X}&"
+
+
+def _clean(text: str) -> str:
+    return text.replace("{", "(").replace("}", ")").replace("\\", "/")
+
+
+def _t(x: float) -> str:
+    cs = int(round(max(0.0, x) * 100))
+    return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def ass(cues: list[dict], W: int, H: int, brand: B.Brand | None = None,
+        overlays: list[tuple[float, float, str]] = ()) -> str:
+    """Captions (bottom, clear of the Reels/Shorts buttons) and on-screen text overlays (top third,
+    on a brand-colour box) as one ASS file. With a highlight colour, each word lights up while it
+    is spoken."""
+    b = brand or B.DEFAULT
     portrait = H > W
-    size = round(W * 0.062) if portrait else round(H * 0.05)
+    size = round((W * 0.062 if portrait else H * 0.05) * b.caption_scale)
     margin_v = round(H * (0.24 if portrait else 0.08))  # clears the Shorts/Reels UI at the bottom
-    head = (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {W}\nPlayResY: {H}\nWrapStyle: 2\n\n"
+    spacing = round(b.letter_spacing * W / 1080, 1)
+    side = round(W * .06)
+    ov = round(size * 1.1)
+    head = (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {W}\nPlayResY: {H}\nWrapStyle: 2\n"
+            "ScaledBorderAndShadow: yes\n\n"
             "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, "
-            "Alignment, MarginL, MarginR, MarginV, BorderStyle, Outline, Shadow\n"
-            f"Style: Cap,Arial,{size},&H00FFFFFF,&H00000000,&H64000000,-1,2,{round(W * .06)},{round(W * .06)},"
-            f"{margin_v},1,{max(2, size // 14)},0\n\n"
+            "Spacing, Alignment, MarginL, MarginR, MarginV, BorderStyle, Outline, Shadow\n"
+            f"Style: Cap,{b.font},{size},{B.ass_colour(b.caption_color)},{B.ass_colour(b.outline_color)},"
+            f"{B.ass_colour(b.outline_color, 0x80)},-1,{spacing},2,{side},{side},{margin_v},1,{max(2, size // 12)},"
+            f"{max(1, size // 30)}\n"
+            f"Style: Ovl,{b.font},{ov},{B.ass_colour(b.overlay_text_color)},{B.ass_colour(b.overlay_box_color)},"
+            f"{B.ass_colour(b.overlay_box_color)},-1,{spacing},8,{side},{side},{round(H * (0.17 if portrait else 0.1))},"
+            f"3,{max(6, ov // 3)},0\n\n"
             "[Events]\nFormat: Layer, Start, End, Style, Text\n")
-    def t(x):
-        cs = int(round(x * 100))
-        return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
-    return head + "".join(f"Dialogue: 0,{t(c['s'])},{t(c['e'])},Cap,{c['text'].replace(chr(10), chr(92) + 'N')}\n"
-                          for c in cues)
+    up = (lambda x: x.upper()) if b.uppercase else (lambda x: x)
+    lines = []
+    for c in cues:
+        text = _clean(up(c["text"]))
+        ws = c.get("ws") or []
+        rows = [r.split(" ") for r in text.split("\n")]
+        n = sum(len(r) for r in rows)
+        if not b.highlight_color or n != len(ws) or n == 0:
+            lines.append(f"Dialogue: 0,{_t(c['s'])},{_t(c['e'])},Cap,{text.replace(chr(10), chr(92) + 'N')}\n")
+            continue
+        hl, base = _inline(b.highlight_color), _inline(b.caption_color)
+        for k in range(n):
+            s0 = c["s"] if k == 0 else ws[k][0]
+            s1 = c["e"] if k == n - 1 else ws[k + 1][0]
+            if s1 - s0 < 0.02:
+                continue
+            out, j = [], 0
+            for r in rows:
+                toks = []
+                for tok in r:
+                    toks.append(f"{{\\c{hl}}}{tok}{{\\c{base}}}" if j == k else tok)
+                    j += 1
+                out.append(" ".join(toks))
+            lines.append(f"Dialogue: 0,{_t(s0)},{_t(s1)},Cap," + "\\N".join(out) + "\n")
+    for s0, s1, text in overlays:
+        lines.append(f"Dialogue: 1,{_t(s0)},{_t(s1)},Ovl,{{\\fad(150,150)}}{_clean(up(text))}\n")
+    return head + "".join(lines)
+
+
+def place_overlays(overlays: list, pieces: list[Piece]) -> list[tuple[float, float, str]]:
+    """Map overlays anchored in source time onto this output's timeline. One that falls in a trimmed
+    pause moves to the start of the next piece of the same clip (if within a second); one outside
+    every piece is not in this output."""
+    spans, t = [], 0.0
+    for p in pieces:
+        spans.append((p.clip, p.a, p.b, t))
+        t += p.b - p.a
+    out = []
+    for o in overlays:
+        hit = next(((t0 + o.at - a) for clip, a, b, t0 in spans if clip == o.clip and a - 0.05 <= o.at < b), None)
+        if hit is None:
+            hit = next((t0 for clip, a, b, t0 in spans if clip == o.clip and 0 < a - o.at <= 1.0), None)
+        if hit is not None:
+            s0 = max(0.0, hit)
+            out.append((round(s0, 3), round(min(s0 + o.seconds, t), 3), o.text))
+    return out
 
 
 # ---- end card ----------------------------------------------------------------------
 
-def end_card_png(card: E.EndCard, W: int, H: int, path: Path, logo: Path | None = None) -> str:
+def end_card_png(card: E.EndCard, W: int, H: int, path: Path, logo: Path | None = None,
+                 brand: B.Brand | None = None) -> str:
     from PIL import Image, ImageDraw, ImageFont
-    im = Image.new("RGB", (W, H), (11, 15, 20))
+    b = brand or B.DEFAULT
+    ec = b.end_card
+    im = Image.new("RGB", (W, H), B.rgb(ec["background"]) if ec.get("background") else (11, 15, 20))
     d = ImageDraw.Draw(im)
     if logo and logo.exists():
         lg = Image.open(logo).convert("RGBA")
         lg.thumbnail((int(W * 0.4), int(H * 0.22)))
         im.paste(lg, ((W - lg.width) // 2, int(H * 0.36) - lg.height - int(H * 0.03)), lg)
 
+    files = [ec["font_file"]] if ec.get("font_file") else [str(f) for f in b.font_files()]
+
     def font(px):
-        for name in ("bahnschrift.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf", "Arial.ttf"):
+        for name in (*files, "bahnschrift.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf", "Arial.ttf"):
             try:
                 return ImageFont.truetype(name, px)
             except OSError:
                 continue
         return ImageFont.load_default(size=px)
 
-    gold, grey = (212, 175, 55), (200, 204, 210)
+    gold = B.rgb(ec["title_color"]) if ec.get("title_color") else (212, 175, 55)
+    grey = B.rgb(ec["subtitle_color"]) if ec.get("subtitle_color") else (200, 204, 210)
+    rule = B.rgb(ec["rule_color"]) if ec.get("rule_color") else gold
     big = min(W, H) * 0.11
     title_f = font(int(big))
     while d.textlength(card.title, font=title_f) > W * 0.88 and big > 12:
@@ -341,7 +440,7 @@ def end_card_png(card: E.EndCard, W: int, H: int, path: Path, logo: Path | None 
     y = H * 0.44 - big / 2
     d.text(((W - d.textlength(card.title, font=title_f)) / 2, y), card.title, font=title_f, fill=gold)
     ry = y + big * 1.25
-    d.line((W * 0.38, ry, W * 0.62, ry), fill=gold, width=max(2, W // 640))
+    d.line((W * 0.38, ry, W * 0.62, ry), fill=rule, width=max(3, W // 360))
     if card.subtitle:
         d.text(((W - d.textlength(card.subtitle, font=sub_f)) / 2, ry + big * 0.3), card.subtitle, font=sub_f, fill=grey)
     im.save(path)
@@ -372,20 +471,25 @@ def duration(path: Path) -> float:
 
 def render(pieces: list[Piece], inv: dict, out: Path, work: Path, canvas: tuple[int, int], fill: bool,
            end_card: E.EndCard | None, lufs: float, captions: bool, transcribe, log=print,
-           names: str = "") -> dict:
+           names: str = "", brand: B.Brand | None = None, music: Path | None = None,
+           overlays: list[tuple[float, float, str]] = ()) -> dict:
     """Render one timeline to `out` (+ `out`.srt). Returns a report of what was measured."""
     work.mkdir(parents=True, exist_ok=True)
     by_id = {c["id"]: c for c in inv["clips"]}
     ref = reference(list(by_id.values()))
     W, H = canvas
     logo = Path(inv["folder"]) / end_card.logo if end_card and end_card.logo and inv.get("folder") else None
-    png = end_card_png(end_card, W, H, work / f"{out.stem}.endcard.png", logo) if end_card else None
+    png = end_card_png(end_card, W, H, work / f"{out.stem}.endcard.png", logo, brand) if end_card else None
+    from .analyze import has_speech
+    speech = any(has_speech(by_id[p.clip]) for p in pieces if "words" in by_id[p.clip])
+    mus = dict(music=str(music) if music else None, music_db=(brand or B.DEFAULT).music_db, speech=speech)
     end_s = end_card.seconds if end_card else 0.0
 
     measure_ln = f"loudnorm=I={lufs}:TP=-1.5:LRA=11:print_format=json"
 
     def measure_chain(gain):
-        args, fc = build_graph(pieces, by_id, ref, canvas, fill, png, end_s, video=False, loud=measure_ln, gain_db=gain)
+        args, fc = build_graph(pieces, by_id, ref, canvas, fill, png, end_s, video=False, loud=measure_ln, gain_db=gain,
+                               **mus)
         return parse_loudnorm(ff([*args, "-filter_complex", fc, "-map", "[aout]", "-f", "null", "-"]).stderr)
 
     log(f"  {out.name}: loudness pass 1 (measure)")
@@ -399,7 +503,7 @@ def render(pieces: list[Piece], inv: dict, out: Path, work: Path, canvas: tuple[
 
     log(f"  {out.name}: pass 2 (render)")
     clean = work / f"{out.stem}.clean.mp4"
-    args, fc = build_graph(pieces, by_id, ref, canvas, fill, png, end_s, loud=loud, gain_db=gain)
+    args, fc = build_graph(pieces, by_id, ref, canvas, fill, png, end_s, loud=loud, gain_db=gain, **mus)
     r2 = ff([*args, "-filter_complex", fc, "-map", "[vout]", "-map", "[aout]", *ENC_V, *ENC_A,
              "-movflags", "+faststart", str(clean)])
     m2 = parse_loudnorm(r2.stderr) if loud else {}
@@ -415,18 +519,28 @@ def render(pieces: list[Piece], inv: dict, out: Path, work: Path, canvas: tuple[
     report = {"file": out.name, "pieces": len(pieces), "joins": joins,
               "loudnorm": {"type": m2.get("normalization_type"), "pass1_input_i": m1["input_i"]}}
     tmp = out.with_name(out.stem + ".tmp" + out.suffix)
+    cues = []
     if captions:
         log(f"  {out.name}: captions from the rendered audio")
         words = transcribe(clean)
-        cues = make_cues(words, joins, max_chars=26 if H > W else 39, names=names)
+        cues = make_cues(words, joins, max_chars=(18 if (brand and brand.uppercase) else 26) if H > W else 39,
+                         names=names)
         srt_path = out.with_suffix(".srt")
         srt_path.write_text(srt(cues), encoding="utf-8")
-        ass_name = f"{out.stem}.ass"
-        (work / ass_name).write_text(ass(cues, W, H), encoding="utf-8")
-        # Run from the work folder so the subtitles filter gets a bare file name (no drive-letter escaping).
-        ff(["-i", str(clean.resolve()), "-vf", f"subtitles={ass_name}", *ENC_V, "-c:a", "copy",
-            "-movflags", "+faststart", str(tmp.resolve())], cwd=str(work))
         report["captions"] = {"cues": len(cues), "srt": srt_path.name}
+    if overlays:
+        report["overlays"] = [{"s": a, "e": b_, "text": t} for a, b_, t in overlays]
+    if cues or overlays:
+        ass_name = f"{out.stem}.ass"
+        (work / ass_name).write_text(ass(cues, W, H, brand, overlays), encoding="utf-8")
+        fonts = work / "fonts"
+        fonts.mkdir(exist_ok=True)
+        for f in (brand.font_files() if brand else []):
+            if not (fonts / f.name).exists():
+                (fonts / f.name).write_bytes(f.read_bytes())
+        # Run from the work folder so the subtitles filter gets bare relative names (no drive-letter escaping).
+        ff(["-i", str(clean.resolve()), "-vf", f"subtitles={ass_name}:fontsdir=fonts", *ENC_V, "-c:a", "copy",
+            "-movflags", "+faststart", str(tmp.resolve())], cwd=str(work))
     else:
         tmp.write_bytes(clean.read_bytes())
     os.replace(tmp, out)  # write to .tmp and swap: ffmpeg truncates on open
