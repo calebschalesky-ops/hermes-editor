@@ -22,8 +22,8 @@ def test_highlight_lights_each_word_in_turn():
     out = R.ass([cue], 1080, 1920, B.Brand(highlight_color="#dae2ac", uppercase=True))
     events = [l for l in out.splitlines() if l.startswith("Dialogue: 0")]
     assert len(events) == 2
-    assert "{\\c&HACE2DA&}FLY{\\c&HFFFFFF&} HIGH" in events[0]
-    assert "FLY {\\c&HACE2DA&}HIGH" in events[1]
+    assert "{\\c&HACE2DA&\\fscx112\\fscy112}FLY{\\c&HFFFFFF&\\fscx100\\fscy100} HIGH" in events[0]
+    assert "FLY {\\c&HACE2DA&\\fscx112\\fscy112}HIGH" in events[1]
 
 
 def test_overlay_lands_on_output_timeline():

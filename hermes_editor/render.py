@@ -376,7 +376,7 @@ def ass(cues: list[dict], W: int, H: int, brand: B.Brand | None = None,
             for r in rows:
                 toks = []
                 for tok in r:
-                    toks.append(f"{{\\c{hl}}}{tok}{{\\c{base}}}" if j == k else tok)
+                    toks.append(f"{{\\c{hl}\\fscx112\\fscy112}}{tok}{{\\c{base}\\fscx100\\fscy100}}" if j == k else tok)
                     j += 1
                 out.append(" ".join(toks))
             lines.append(f"Dialogue: 0,{_t(s0)},{_t(s1)},Cap," + "\\N".join(out) + "\n")
@@ -436,13 +436,13 @@ def end_card_png(card: E.EndCard, W: int, H: int, path: Path, logo: Path | None 
     while d.textlength(card.title, font=title_f) > W * 0.88 and big > 12:
         big *= 0.92
         title_f = font(int(big))
-    sub_f = font(int(big * 0.36))
+    sub_f = font(max(int(big * 0.36), int(W * 0.036)))
     y = H * 0.44 - big / 2
     d.text(((W - d.textlength(card.title, font=title_f)) / 2, y), card.title, font=title_f, fill=gold)
-    ry = y + big * 1.25
+    ry = y + big * 1.45
     d.line((W * 0.38, ry, W * 0.62, ry), fill=rule, width=max(3, W // 360))
     if card.subtitle:
-        d.text(((W - d.textlength(card.subtitle, font=sub_f)) / 2, ry + big * 0.3), card.subtitle, font=sub_f, fill=grey)
+        d.text(((W - d.textlength(card.subtitle, font=sub_f)) / 2, ry + W * 0.035), card.subtitle, font=sub_f, fill=grey)
     im.save(path)
     return str(path)
 

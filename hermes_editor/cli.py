@@ -86,6 +86,8 @@ def main(argv: list[str] | None = None) -> int:
         edit.end_card.logo = a.logo
     elif edit.end_card and not edit.end_card.logo and brand.logo and brand.logo.is_file():
         edit.end_card.logo = str(brand.logo)
+    if edit.end_card and brand.end_card.get("title") and edit.end_card.title in ("", "Thanks for watching"):
+        edit.end_card.title = brand.end_card["title"]  # the rules fallback's generic title -> the brand's
     for k, v in (("subtitle", brand.end_card.get("subtitle")), ("seconds", brand.end_card.get("seconds"))):
         if edit.end_card and v and not getattr(edit.end_card, k):
             setattr(edit.end_card, k, v)

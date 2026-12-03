@@ -76,6 +76,13 @@ HOUSE = ""
 TRACKS: list[str] = []
 
 
+def _plain(o):
+    """numpy scalars (bool_, float32 ...) from the analysis -> plain Python for json.dumps."""
+    if hasattr(o, "item"):
+        return o.item()
+    raise TypeError(f"Object of type {type(o).__name__} is not JSON serializable")
+
+
 def context() -> str:
     out = ""
     if HOUSE:
@@ -87,14 +94,14 @@ def context() -> str:
 
 def plan_prompt(brief: str, inv: dict, n_shorts: int) -> str:
     return (f"{GUIDE}{context()}\n\nBRIEF: {brief or '(none: use sensible defaults, full story, best takes)'}\n"
-            f"SHORTS WANTED: {n_shorts}\n\nINVENTORY:\n{json.dumps(brain_view(inv), indent=1)}")
+            f"SHORTS WANTED: {n_shorts}\n\nINVENTORY:\n{json.dumps(brain_view(inv), indent=1, default=_plain)}")
 
 
 def change_prompt(prev: E.EDL, change: str, inv: dict) -> str:
     return (f"{GUIDE}{context()}\n\nThis is a CHANGE REQUEST on an existing edit. Clip numbers and 'first/second'"
             f" refer to the order in the CURRENT EDL. Change only what is asked; keep everything else.\n"
-            f"CHANGE: {change}\n\nCURRENT EDL:\n{json.dumps(prev.to_dict(), indent=1)}\n\n"
-            f"INVENTORY:\n{json.dumps(brain_view(inv), indent=1)}")
+            f"CHANGE: {change}\n\nCURRENT EDL:\n{json.dumps(prev.to_dict(), indent=1, default=_plain)}\n\n"
+            f"INVENTORY:\n{json.dumps(brain_view(inv), indent=1, default=_plain)}")
 
 
 # ---- clients -------------------------------------------------------------------------
