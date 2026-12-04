@@ -4,6 +4,21 @@ version = "0.1.0"
 description = "Upload raw footage, describe the edit in plain words, get back a finished video and captioned short clips."
 requires-python = ">=3.11"
 license = { text = "MIT" }
+dependencies = [
+    # Apple Silicon Macs: Whisper on the Mac's GPU through MLX.
+    "mlx-whisper>=0.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    # Everywhere else (Windows, Linux, Intel Macs): faster-whisper, on CUDA when present.
+    "faster-whisper>=1.0; sys_platform != 'darwin' or platform_machine != 'arm64'",
+    # faster-whisper 1.2 passes metadata_errors to av.open(); PyAV 19 removed it
+    "av>=15,<17; sys_platform != 'darwin' or platform_machine != 'arm64'",
+    "numpy",
+    "Pillow>=10.1",
+    # optional: only used when ANTHROPIC_API_KEY is set
+    "anthropic",
+]
+
+[dependency-groups]
+dev = ["pytest"]
 
 [tool.pytest.ini_options]
 pythonpath = [".", "tests"]

@@ -64,6 +64,8 @@ Captions as text: [`video-v1.srt`](docs/video-v1.srt), [`video-v2.srt`](docs/vid
 
 Needs Python 3.11+, `ffmpeg`/`ffprobe` on the PATH, and `pip install -r requirements.txt`.
 
+On an Apple Silicon Mac: `brew install uv ffmpeg-full`, then `uv sync` and prefix the commands below with `uv run`. Video is encoded with Apple's hardware encoder (VideoToolbox) and speech is transcribed with mlx-whisper on the Mac's GPU; see [`CLAUDE.md`](CLAUDE.md).
+
 What to expect the first time:
 
 - **Whisper model download.** The first run downloads the `small.en` transcription model (`Systran/faster-whisper-small.en`, about 486 MB) into the Hugging Face cache (`~/.cache/huggingface`). Later runs reuse it.

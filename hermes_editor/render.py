@@ -16,6 +16,7 @@ import os
 import re
 import statistics
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,9 +24,36 @@ from . import brand as B
 from . import edl as E
 
 FPS = 30
-# The bitrate cap keeps busy footage a sane size: uncapped CRF 18 made 287 MB from 50 s of 1080p animation.
-ENC_V = ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-maxrate", "12M", "-bufsize", "24M",
-         "-pix_fmt", "yuv420p", "-r", str(FPS)]
+
+
+def _has_encoder(name: str) -> bool:
+    try:
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return f" {name} " in r.stdout
+
+
+def video_encoder_args() -> list[str]:
+    """Video encode settings. HERMES_ENCODER picks one: "videotoolbox" (Apple hardware H.264),
+    "videotoolbox-hevc" (Apple hardware HEVC, tagged hvc1 so QuickTime and phone apps play it) or
+    "x264" (software). "auto", the default, uses VideoToolbox H.264 on a Mac whose ffmpeg has it,
+    otherwise x264. The hardware encoder is fast and keeps a fanless Mac cool; it has no CRF,
+    so it is rate-controlled with a target bitrate under the same 12M cap as x264."""
+    choice = os.environ.get("HERMES_ENCODER", "auto").lower()
+    if choice == "auto":
+        choice = "videotoolbox" if sys.platform == "darwin" and _has_encoder("h264_videotoolbox") else "x264"
+    if choice == "videotoolbox-hevc":
+        v = ["-c:v", "hevc_videotoolbox", "-b:v", "8M", "-maxrate", "12M", "-bufsize", "24M", "-tag:v", "hvc1"]
+    elif choice == "videotoolbox":
+        v = ["-c:v", "h264_videotoolbox", "-b:v", "10M", "-maxrate", "12M", "-bufsize", "24M", "-profile:v", "high"]
+    else:
+        # The bitrate cap keeps busy footage a sane size: uncapped CRF 18 made 287 MB from 50 s of 1080p animation.
+        v = ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-maxrate", "12M", "-bufsize", "24M"]
+    return [*v, "-pix_fmt", "yuv420p", "-r", str(FPS)]
+
+
+ENC_V = video_encoder_args()
 ENC_A = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
 Q = ["-hide_banner", "-nostats", "-y"]
 

@@ -146,7 +146,7 @@ class CliClient:
                                input=prompt, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", cwd=tmp, timeout=self.timeout)
         if r.returncode != 0:
-            raise RuntimeError(f"claude -p exited {r.returncode}: {r.stderr.strip()[:300]}")
+            raise RuntimeError(f"claude -p exited {r.returncode}: {(r.stderr.strip() or r.stdout.strip())[:300]}")
         return r.stdout
 
 

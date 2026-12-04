@@ -7,3 +7,7 @@ hermes-out/
 *.MP4
 *.MOV
 !docs/**
+.venv/
+.env
+.env.*
+hermes-jobs/
