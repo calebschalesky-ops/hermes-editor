@@ -10,7 +10,10 @@ The result is an inventory: plain JSON the brain reads and the renderer trusts.
 from __future__ import annotations
 
 import difflib
+import importlib.util
 import json
+import os
+import platform
 import re
 import statistics
 import subprocess
@@ -149,9 +152,38 @@ def _cpu_notice(err) -> None:
           file=sys.stderr, flush=True)
 
 
+# On Apple Silicon, Whisper runs on the Mac's own GPU through MLX (mlx-whisper) instead of
+# faster-whisper, which has no Metal support. small.en keeps a fanless Mac cool; set
+# HERMES_WHISPER_MODEL to another mlx-community repo (e.g. mlx-community/whisper-large-v3-turbo)
+# for harder audio.
+MLX_MODEL = os.environ.get("HERMES_WHISPER_MODEL", "mlx-community/whisper-small.en-mlx")
+
+
+def use_mlx() -> bool:
+    if os.environ.get("HERMES_TRANSCRIBER", "").lower() == "faster-whisper":
+        return False
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        return False
+    return importlib.util.find_spec("mlx_whisper") is not None
+
+
+def _transcribe_mlx(path: Path, prompt: str) -> list[dict]:
+    import mlx_whisper
+    res = mlx_whisper.transcribe(str(path), path_or_hf_repo=MLX_MODEL, word_timestamps=True,
+                                 initial_prompt=prompt or None, condition_on_previous_text=False,
+                                 verbose=None)
+    words = []
+    for seg in res.get("segments", []):
+        for w in seg.get("words", []) or []:
+            words.append({"w": w["word"].strip(), "s": round(float(w["start"]), 3), "e": round(float(w["end"]), 3)})
+    return [w for w in words if w["w"]]
+
+
 def transcribe(path: Path, prompt: str = "") -> list[dict]:
     """Word-level transcript: [{"w": word, "s": start, "e": end}, ...]."""
     global _model
+    if use_mlx():
+        return _transcribe_mlx(path, prompt)
     try:
         return _transcribe(whisper_model(), path, prompt)
     except RuntimeError as err:  # GPU present but CUDA libraries missing: fails at first encode

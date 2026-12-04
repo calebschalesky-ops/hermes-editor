@@ -1,5 +1,8 @@
-faster-whisper>=1.0
-av>=15,<17  # faster-whisper 1.2 passes metadata_errors to av.open(); PyAV 19 removed it
+# Same list as pyproject.toml, for plain `pip install -r requirements.txt` (the Windows setup uses it).
+# On a Mac, prefer `uv sync`.
+mlx-whisper>=0.4; sys_platform == "darwin" and platform_machine == "arm64"
+faster-whisper>=1.0; sys_platform != "darwin" or platform_machine != "arm64"
+av>=15,<17; sys_platform != "darwin" or platform_machine != "arm64"  # faster-whisper 1.2 passes metadata_errors to av.open(); PyAV 19 removed it
 numpy
 Pillow>=10.1
 # optional: only used when ANTHROPIC_API_KEY is set

@@ -51,7 +51,7 @@ TEXT = {".py", ".md", ".json", ".yml", ".yaml", ".toml", ".txt", ".srt", ".cfg",
 def test_repo_is_scrubbed():
     hits = []
     for f in ROOT.rglob("*"):
-        if not f.is_file() or ".git" in f.parts or "__pycache__" in f.parts or ".pytest_cache" in f.parts:
+        if not f.is_file() or {".git", ".venv", "__pycache__", ".pytest_cache"} & set(f.parts):
             continue
         if f.suffix.lower() not in TEXT or f == Path(__file__).resolve():
             continue
